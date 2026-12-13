@@ -370,7 +370,7 @@ body::before{content:"";position:fixed;background:radial-gradient(circle at 12% 
           <svg class="moon-symbol" id="moon-icon" viewBox="0 0 100 100">
             <defs><clipPath id="moon-clip"><path id="moon-lit"/></clipPath></defs>
             <circle cx="50" cy="50" r="44" fill="#101521"/>
-            <image class="moon-photo" href="assets/moon-surface.png" x="6" y="6" width="88" height="88" preserveAspectRatio="xMidYMid slice" clip-path="url(#moon-clip)"/>
+            <image class="moon-photo" id="moon-photo" href="assets/moon-surface.png" x="6" y="6" width="88" height="88" preserveAspectRatio="xMidYMid slice" clip-path="url(#moon-clip)"/>
             <circle cx="50" cy="50" r="44" fill="none" stroke="#f4f6fa" stroke-opacity=".65" stroke-width=".8"/>
           </svg>
         </div>
@@ -1479,6 +1479,49 @@ const MOON_CYCLE_DAYS=29.530588853;
 const REFERENCE_NEW_MOON=Date.UTC(2000,0,6,18,14);
 // Nombres tradicionales de la luna llena, por mes de la luna llena (como en luna-hoy).
 const FULL_MOON_NAMES=['Luna del Lobo','Luna de la Nieve','Luna del Gusano','Luna Rosa','Luna de la Flor','Luna de la Fresa','Luna del Ciervo','Luna del Esturión','Luna del Maíz','Luna del Cazador','Luna del Castor','Luna Fría'];
+// Giro de la Luna tal como se muestra afuera, desde San Francisco del Oro:
+// la foto gira con su polo norte y la sombra apunta hacia el Sol.
+// Si la Luna está bajo el horizonte se usa la orientación de su salida o
+// su puesta más cercana, que es como se vio o se verá.
+function orientacionLuna(ms){
+  const R=SKY_R;
+  const estado=tt=>{
+    const d=tt/86400000+2440587.5-2451545;
+    const Mp=134.963+13.064993*d, D=297.850+12.190749*d, g=357.529+0.985600*d, F=93.272+13.229350*d;
+    const lm=(218.316+13.176396*d+6.289*Math.sin(Mp*R)+1.274*Math.sin((2*D-Mp)*R)+0.658*Math.sin(2*D*R)+0.214*Math.sin(2*Mp*R)-0.186*Math.sin(g*R))*R;
+    const b=5.128*Math.sin(F*R)*R, eps=(23.439-0.0000004*d)*R;
+    const raM=Math.atan2(Math.sin(lm)*Math.cos(eps)-Math.tan(b)*Math.sin(eps),Math.cos(lm));
+    const decM=Math.asin(Math.sin(b)*Math.cos(eps)+Math.cos(b)*Math.sin(eps)*Math.sin(lm));
+    const ls=(280.466+0.9856474*d+1.915*Math.sin(g*R)+0.020*Math.sin(2*g*R))*R;
+    const raS=Math.atan2(Math.cos(eps)*Math.sin(ls),Math.cos(ls));
+    const decS=Math.asin(Math.sin(eps)*Math.sin(ls));
+    const lst=(280.46061837+360.98564736629*d+SKY_LON)*R;
+    const m=[Math.cos(decM)*Math.cos(raM),Math.cos(decM)*Math.sin(raM),Math.sin(decM)];
+    const s=[Math.cos(decS)*Math.cos(raS),Math.cos(decS)*Math.sin(raS),Math.sin(decS)];
+    const z=[Math.cos(SKY_LAT*R)*Math.cos(lst),Math.cos(SKY_LAT*R)*Math.sin(lst),Math.sin(SKY_LAT*R)];
+    const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const norm=a=>{const n=Math.hypot(a[0],a[1],a[2]);return[a[0]/n,a[1]/n,a[2]/n];};
+    const alt=Math.asin(Math.max(-1,Math.min(1,dot(m,z))))/R;
+    const sm=dot(s,m), zm=dot(z,m);
+    const bb=norm([s[0]-sm*m[0],s[1]-sm*m[1],s[2]-sm*m[2]]);
+    const u=norm([z[0]-zm*m[0],z[1]-zm*m[1],z[2]-zm*m[2]]);
+    const r=[m[1]*u[2]-m[2]*u[1],m[2]*u[0]-m[0]*u[2],m[0]*u[1]-m[1]*u[0]];
+    const rotSombra=Math.atan2(-dot(bb,u),dot(bb,r))/R;
+    const pm=m[2];
+    const nt=norm([-pm*m[0],-pm*m[1],1-pm*m[2]]);
+    const rotFoto=Math.atan2(dot(nt,r),dot(nt,u))/R;
+    return{alt,rotFoto,rotSombra};
+  };
+  const e=estado(ms);
+  if(e.alt>-1)return e;
+  for(let min=5;min<=840;min+=5){
+    const antes=estado(ms-min*60000);
+    if(antes.alt>-1)return antes;
+    const despues=estado(ms+min*60000);
+    if(despues.alt>-1)return despues;
+  }
+  return e;
+}
 function updateMoonPhase(){
   const now=new Date();
   const days=(Date.now()-REFERENCE_NEW_MOON)/86400000;
@@ -1496,9 +1539,15 @@ function updateMoonPhase(){
   else{name='Luna menguante';}
   const cosine=Math.cos(2*Math.PI*phase), waxing=phase<.5, radius=44, center=50;
   const terminatorRadius=Math.max(.001,Math.abs(cosine)*radius);
-  const outerSweep=waxing?1:0, innerSweep=waxing?(cosine<0?1:0):(cosine<0?0:1);
-  const moonPath=`M ${center} ${center-radius} A ${radius} ${radius} 0 0 ${outerSweep} ${center} ${center+radius} A ${terminatorRadius} ${radius} 0 0 ${innerSweep} ${center} ${center-radius} Z`;
-  document.getElementById('moon-lit').setAttribute('d',moonPath);
+  // La parte iluminada se dibuja hacia la derecha y luego gira hacia el Sol,
+  // para que la Luna se muestre como afuera; la foto gira con su polo norte.
+  const innerSweep=cosine<0?1:0;
+  const moonPath=`M ${center} ${center-radius} A ${radius} ${radius} 0 0 1 ${center} ${center+radius} A ${terminatorRadius} ${radius} 0 0 ${innerSweep} ${center} ${center-radius} Z`;
+  const o=orientacionLuna(Date.now());
+  const moonLit=document.getElementById('moon-lit');
+  moonLit.setAttribute('d',moonPath);
+  moonLit.setAttribute('transform',`rotate(${o.rotSombra.toFixed(1)} 50 50)`);
+  document.getElementById('moon-photo').setAttribute('transform',`rotate(${o.rotFoto.toFixed(1)} 50 50)`);
   document.getElementById('moon-name').textContent=name;
   document.getElementById('moon-trend').textContent=phase<.5?'Creciente':'Menguante';
   document.getElementById('moon-illumination').textContent=`${illumination}%`;
